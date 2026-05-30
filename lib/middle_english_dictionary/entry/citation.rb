@@ -3,13 +3,41 @@ require_relative "quote"
 require "representable/json"
 module MiddleEnglishDictionary
   class Entry
-    # An individual citation always has a bib entry and a quote. It may
-    # also have integer-ized guesses at the years the work was created
-    # (cd) and the year this particular manuscript is from (md)
+    # An individual citation from a historical source, corresponding to the
+    # +CIT+ XML element within an {EG} (example group) node.
+    #
+    # Every citation pairs a quoted passage ({Quote}) with structured
+    # bibliographic information ({Bib}). It may also carry integer estimates
+    # of the work's composition date (+cd+) and the manuscript's date (+md+).
+    #
+    # @!attribute [rw] quote
+    #   @return [Quote] the quoted passage extracted from the +Q+ child node
+    # @!attribute [rw] bib
+    #   @return [Bib] bibliographic reference extracted from the +BIBL+ child
+    #     node
+    # @!attribute [rw] cd
+    #   @return [Integer, nil] estimated composition date of the cited work,
+    #     from the +CD+ attribute (nil if absent)
+    # @!attribute [rw] md
+    #   @return [Integer, nil] estimated date of the specific manuscript, from
+    #     the +MD+ attribute (nil if absent)
+    # @!attribute [rw] text
+    #   @return [String] full text content of the +CIT+ node, all markup stripped
+    # @!attribute [rw] notes
+    #   @return [Array<String>] note text strings from +NOTE+ child nodes,
+    #     whitespace-normalized
+    # @!attribute [rw] entry_id
+    #   @return [String, nil] ID of the owning {Entry}
+    # @!attribute [rw] xml
+    #   @return [String] raw XML of the +CIT+ node
     class Citation
       attr_accessor :quote, :cd, :md, :bib, :xml, :entry_id, :notes, :text
 
-      # @param [Nokogiri::XML::Element] nokonode The nokogiri node for this element
+      # Build a new {Citation} from a Nokogiri +CIT+ element.
+      #
+      # @param nokonode [Nokogiri::XML::Element] the +CIT+ node
+      # @param entry_id [String, nil] ID of the owning entry
+      # @return [Citation] new instance populated from the node
       def self.new_from_nokonode(nokonode, entry_id: nil)
         cite = new
         cite.entry_id = entry_id
@@ -23,20 +51,24 @@ module MiddleEnglishDictionary
         cite
       end
 
-      # Provide a JSON representation of this object and all its sub-objects
-      # @return [String] json for this object
+      # Serialize this citation and all its sub-objects to JSON.
+      #
+      # @return [String] JSON representation
       def to_json
         CitationRepresenter.new(self).to_json
       end
 
-      # Re-hydrate
-      # @param [String] j Valid json as produced by #to_json
-      # @return [Entry] A re-hydrated citation
+      # Deserialize a {Citation} from JSON produced by {#to_json}.
+      #
+      # @param j [String] JSON string
+      # @return [Citation] re-hydrated citation
       def self.from_json(j)
         CitationRepresenter.new(new).from_json(j)
       end
     end
 
+    # Representable decorator for {Citation}. Handles JSON round-tripping.
+    # @api private
     class CitationRepresenter < Representable::Decorator
       include Representable::JSON
 

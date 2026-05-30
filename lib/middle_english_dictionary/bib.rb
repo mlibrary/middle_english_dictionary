@@ -21,6 +21,74 @@ require "representable/json"
 # WELLS            0    3
 
 module MiddleEnglishDictionary
+  # A hyperbib entry -- a full bibliographic record from the MED master
+  # bibliography file (+HYPERMED/ENTRY+).
+  #
+  # The MED maintains a separate bibliography file (the "hyperbib") that
+  # contains detailed records for every source cited in the dictionary.
+  # {Bib} models one such record, identified by the same +ID+ that appears
+  # as the +RID+ attribute on {Entry::Stencil} objects, allowing consumers to
+  # join citation stencils with full bibliographic detail.
+  #
+  # == Construction
+  #
+  #   bib_set = MiddleEnglishDictionary::Collection::BibSet.new(filename: "hypermed.xml")
+  #   bib = bib_set["MED3366"]
+  #
+  #   # or from a single node:
+  #   bib = MiddleEnglishDictionary::Bib.new_from_nokonode(entry_node)
+  #
+  # == XML pre-processing
+  #
+  # Before attributes are extracted, {.enclose_tagruns!} wraps runs of +STG+
+  # sibling nodes inside +<stglist>+ elements and runs of +SHORTSTENCIL+
+  # nodes inside +<shortstencillist>+ elements. This normalises mixed content
+  # so that XSLT display stylesheets can iterate over clean lists.
+  #
+  # @!attribute [rw] id
+  #   @return [String] the +ID+ attribute of the +ENTRY+ element
+  # @!attribute [rw] title_xml
+  #   @return [String] inner XML of the +TITLE+ child (may contain markup)
+  # @!attribute [rw] title_text
+  #   @return [String] plain-text of the +TITLE+ child
+  # @!attribute [rw] incipit
+  #   @return [Boolean] true when the +TITLE+ has +TYPE="INCIPIT"+
+  # @!attribute [rw] author
+  #   @return [String, nil] text of the +AUTHOR+ child, or nil if absent
+  # @!attribute [rw] author_sort
+  #   @return [String, nil] +SORT+ attribute of the +AUTHOR+ node if present,
+  #     otherwise the same as {#author}
+  # @!attribute [rw] indexes
+  #   @return [Array<String>] text of all +INDEX+ children
+  # @!attribute [rw] indexbs
+  #   @return [Array<String>] text of all +INDEXB+ children
+  # @!attribute [rw] indexcs
+  #   @return [Array<String>] text of all +INDEXC+ children
+  # @!attribute [rw] ipmeps
+  #   @return [Array<String>] text of all +IPMEP+ children
+  # @!attribute [rw] jolliffes
+  #   @return [Array<String>] text of all +JOLLIFFE+ children
+  # @!attribute [rw] severs
+  #   @return [Array<String>] text of all +SEVERS+ children
+  # @!attribute [rw] wells
+  #   @return [Array<String>] text of all +WELLS+ children
+  # @!attribute [rw] comment
+  #   @return [String, nil] text of the +COMMENT+ child (may contain markup)
+  # @!attribute [rw] eedition
+  #   @return [Object, nil] reserved for electronic-edition data (+E-EDITION+)
+  # @!attribute [rw] notes
+  #   @return [Array<String>, nil] notes that may themselves contain stencils
+  # @!attribute [rw] hyps
+  #   @return [Array<String>] unique +ID+ attributes from all +STENCIL+
+  #     descendants (cross-references to other hyperbib entries)
+  # @!attribute [rw] manuscripts
+  #   @return [Array<Bib::MS>] manuscript references from +MSLIST/MS+ children
+  # @!attribute [rw] msgroups
+  #   @return [Object, nil] manuscript groups from +STENCILLIST+
+  # @!attribute [rw] vargroups
+  #   @return [Object, nil] variant groups from +STENCILLIST+
+  # @!attribute [rw] xml
+  #   @return [String] raw XML of the +ENTRY+ node after tag-run normalization
   class Bib
     # Exactly one
     attr_accessor :title_xml # internal tags
@@ -53,7 +121,16 @@ module MiddleEnglishDictionary
     # The XML
     attr_accessor :xml
 
-    # Get a new bib entry from a HYPERMED/ENTRY node
+    # Build a new {Bib} from a Nokogiri +HYPERMED/ENTRY+ element.
+    #
+    # Runs {.enclose_tagruns!} on the node before extraction to normalise
+    # mixed content. Raises if the node does not look like a valid entry.
+    #
+    # @param nokonode [Nokogiri::XML::Element] an +ENTRY+ node from the
+    #   hyperbib document
+    # @return [Bib] fully populated bibliographic record
+    # @raise [RuntimeError] if the node is missing required +TITLE+ or
+    #   +STENCILLIST+ children
     def self.new_from_nokonode(nokonode)
       bib = new
 
@@ -106,10 +183,18 @@ module MiddleEnglishDictionary
       bib
     end
 
+    # @return [Boolean] true if the title is an incipit (opening words)
+    #   rather than a conventional title
     def incipit?
       @incipit
     end
 
+    # Wrap runs of +STG+ siblings inside +<stglist>+ and runs of
+    # +SHORTSTENCIL+ siblings inside +<shortstencillist>+ within the given
+    # node, mutating it in place.
+    #
+    # @param nokonode [Nokogiri::XML::Element] the +ENTRY+ node to transform
+    # @return [void]
     def self.enclose_tagruns!(nokonode)
       enc = "<stglist>"
       nokonode.xpath(".//MSGROUP").each do |n|
@@ -123,31 +208,43 @@ module MiddleEnglishDictionary
       end
     end
 
+    # Return true if the node has the structure expected of a +HYPERMED/ENTRY+
+    # element (name is "ENTRY" and it has both +TITLE+ and +STENCILLIST+
+    # children).
+    #
+    # @param nokonode [Nokogiri::XML::Element] node to inspect
+    # @return [Boolean]
     def self.looks_like_an_entry_node(nokonode)
       nokonode.name == "ENTRY" and
         ["TITLE", "STENCILLIST"] - nokonode.children.map(&:name) == []
     end
 
-    # Provide a JSON representation of this object and all its sub-objects
-    # @return [String] json for this object
+    # Serialize this bib and all its sub-objects to JSON.
+    #
+    # @return [String] JSON representation produced by {BibRepresenter}
     def to_json
       BibRepresenter.new(self).to_json
     end
 
-    # Re-hydrate
-    # @param [String] j Valid json as produced by #to_json
-    # @return [Entry] A re-hydrated entry
+    # Deserialize a {Bib} from JSON produced by {#to_json}.
+    #
+    # @param j [String] JSON string
+    # @return [Bib] re-hydrated bib record
     def self.from_json(j)
       BibRepresenter.new(new).from_json(j)
     end
 
-    # @param [String] f filename with Bib json in it
-    # @return [Entry] A re-hydrated Entry
+    # Read a JSON file and deserialize a {Bib}.
+    #
+    # @param f [String] path to a file containing bib JSON
+    # @return [Bib] re-hydrated bib record
     def self.from_json_file(f)
       from_json(File.open(f, "r:utf-8").read)
     end
 
-    # JSON representation
+    # Representable decorator for {Bib}. Handles JSON round-tripping of the
+    # full hyperbib record including its manuscript collection.
+    # @api private
     class BibRepresenter < Representable::Decorator
       include Representable::JSON
 

@@ -4,6 +4,45 @@ require "representable/json"
 
 module MiddleEnglishDictionary
   class Entry
+    # A single dictionary sense, corresponding to the +SENSE+ XML element.
+    #
+    # A sense contains one or more definitions ({#definition_text},
+    # {#definition_xml}) and illustrative example groups ({#egs}). Senses may
+    # be nested inside a {SenseGrp}; when that is the case, {#sensegrp_number}
+    # carries the parent group's identifier.
+    #
+    # {#sensestuff} provides a document-order list of any nested
+    # +SENSE+/+SENSEGRP+/+NOTE+/+SUPPLEMENT+ nodes found directly inside this
+    # sense, mirroring the structure used on {Entry#sensestuff}.
+    #
+    # @!attribute [rw] xml
+    #   @return [String] raw XML of the +SENSE+ node
+    # @!attribute [rw] definition_xml
+    #   @return [String] XML of all +DEF+ child nodes joined with newlines
+    # @!attribute [rw] definition_text
+    #   @return [String] plain-text of all +DEF+ child nodes joined with newlines
+    # @!attribute [rw] discipline_usages
+    #   @return [Array<String>] capitalized +EXPAN+ values from
+    #     +DEF/USG[@TYPE="FIELD"]+ nodes (e.g. "Law", "Medicine")
+    # @!attribute [rw] grammatical_usages
+    #   @return [Array<String>] grammatical usage labels (reserved; not yet
+    #     populated)
+    # @!attribute [rw] egs
+    #   @return [Array<EG>] example groups contained in this sense
+    # @!attribute [rw] sense_number
+    #   @return [String] value of the +N+ attribute on the +SENSE+ node,
+    #     defaulting to +"1"+ if absent
+    # @!attribute [rw] sensegrp_number
+    #   @return [String, nil] +N+ attribute of the enclosing {SenseGrp}, or nil
+    #     if this sense is not inside a sense group
+    # @!attribute [rw] notes
+    #   @return [Array<String>] note text strings from +NOTE+ child nodes,
+    #     whitespace-normalized
+    # @!attribute [rw] sensestuff
+    #   @return [Array<Sense, SenseGrp, Note, Supplement>] ordered list of
+    #     nested structural elements within this sense
+    # @!attribute [rw] entry_id
+    #   @return [String, nil] ID of the owning {Entry}
     class Sense
       extend Entry::ClassMethods
 
@@ -12,6 +51,11 @@ module MiddleEnglishDictionary
         :egs, :sense_number, :entry_id, :notes,
         :sensegrp_number, :sensestuff
 
+      # Build a new {Sense} from a Nokogiri +SENSE+ element.
+      #
+      # @param nokonode [Nokogiri::XML::Element] the +SENSE+ node
+      # @param entry_id [String, nil] ID of the owning entry
+      # @return [Sense] new instance populated from the node
       def self.new_from_nokonode(nokonode, entry_id: nil)
         sense = new
         sense.xml = nokonode.to_xml
@@ -34,11 +78,21 @@ module MiddleEnglishDictionary
         sense
       end
 
+      # Extract field/discipline usage labels from +DEF/USG[@TYPE="FIELD"]/@EXPAN+
+      # attributes within the given node.
+      #
+      # @param nokonode [Nokogiri::XML::Element] the node to search within
+      # @return [Array<String>] unique, capitalized field labels
       def get_discipline_usages(nokonode)
         nokonode.xpath('//DEF/USG[@TYPE="FIELD"]/@EXPAN').map(&:value).map(&:capitalize).uniq
       end
     end
 
+    # Representable decorator for {Sense}. Handles JSON round-tripping.
+    #
+    # Stores +objclass+ so that the mixed-type {Entry#sensestuff} array can be
+    # re-hydrated to the correct class on deserialization.
+    # @api private
     class SenseRepresenter < Representable::Decorator
       include Representable::JSON
 

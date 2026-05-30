@@ -10,11 +10,88 @@ require "middle_english_dictionary/external_dictionary_link"
 require "representable/json"
 
 module MiddleEnglishDictionary
+  # A single dictionary entry from the Middle English Dictionary.
+  #
+  # An +Entry+ corresponds to one +<ENTRYFREE>+ element within a +<MED>+
+  # document. It models the complete linguistic record for a headword,
+  # including all orthographic forms, part-of-speech information, etymology,
+  # ordered senses/notes/supplements, and citations.
+  #
+  # == Constructing an entry
+  #
+  # Use the class-level factory methods rather than +new+:
+  #
+  #   entry = MiddleEnglishDictionary::Entry.new_from_xml_file("MED003366.xml")
+  #   entry = MiddleEnglishDictionary::Entry.new_from_xml(xml_string)
+  #   entry = MiddleEnglishDictionary::Entry.from_json(json_string)
+  #
+  # == Spelling forms
+  #
+  # The MED distinguishes *headwords* (+HDORTH+) from additional variant forms
+  # (+ORTH+), and within each it distinguishes the original diplomatic spelling
+  # (+ORIG+) from the regularized spelling (+REG+). The convenience methods
+  # {#all_forms}, {#original_headwords}, {#regularized_headwords}, etc. expose
+  # these at various levels of granularity.
+  #
+  # == Sense structure
+  #
+  # {#senses} provides a flat list of every +SENSE+ node anywhere in the entry.
+  # {#sensestuff} provides the document-order hierarchy of
+  # +SENSE+ / +SENSEGRP+ / +NOTE+ / +SUPPLEMENT+ elements directly under the
+  # entry root, preserving nesting for display purposes.
+  #
+  # @!attribute [rw] id
+  #   @return [String] the +ID+ attribute of the +ENTRYFREE+ element
+  # @!attribute [rw] sequence
+  #   @return [Integer] the +SEQ+ attribute, used to order entries alphabetically
+  # @!attribute [rw] source
+  #   @return [String, Symbol] basename of the source file, or +:io+ if parsed
+  #     from a string
+  # @!attribute [rw] xml
+  #   @return [String] raw XML of the +ENTRYFREE+ element
+  # @!attribute [rw] headwords
+  #   @return [Array<Orth>] headword forms from +FORM/HDORTH+ nodes
+  # @!attribute [rw] orths
+  #   @return [Array<Orth>] additional orthographic forms from +FORM/ORTH+ nodes
+  # @!attribute [rw] pos
+  #   @return [String] part-of-speech text from +FORM/POS+
+  # @!attribute [rw] pos_facet
+  #   @return [Array<String>] expanded POS facet values from
+  #     +FORM/POS/PS/@EXPAN+
+  # @!attribute [rw] etym_xml
+  #   @return [String, nil] raw XML of the +ETYM+ node, or nil if absent
+  # @!attribute [rw] etym_text
+  #   @return [String, nil] plain-text content of the +ETYM+ node, or nil if
+  #     absent
+  # @!attribute [rw] etym_languages
+  #   @return [Array<String>] expanded language names from +ETYM/LANG/LG/@EXPAN+
+  # @!attribute [rw] senses
+  #   @return [Array<Sense>] all +SENSE+ nodes anywhere in the entry, flattened
+  # @!attribute [rw] sensestuff
+  #   @return [Array<Sense, SenseGrp, Note, Supplement>] document-order list of
+  #     structural elements directly under the entry root
+  # @!attribute [rw] supplements
+  #   @return [Array<Supplement>] top-level +SUPPLEMENT+ nodes
+  # @!attribute [rw] notes
+  #   @return [Array<String>] plain-text of top-level +NOTE+ nodes,
+  #     whitespace-normalized
+  # @!attribute [rw] oedlinks
+  #   @return [ExternalDictionaryLink, nil] cross-references to the OED
+  # @!attribute [rw] doelinks
+  #   @return [ExternalDictionaryLink, nil] cross-references to the DOE
   class Entry
+    # Recursive helper that walks +SENSE|SENSEGRP|NOTE|SUPPLEMENT+ children of
+    # any node and returns them as an ordered array of model objects. Used to
+    # populate {Entry#sensestuff} and {Sense#sensestuff}.
     module SenseStuffHierarchy
-      # A recursive mechanism to fill teh "sensestuff" in the SENSE(GRP)
-      # section
+      # Build a document-order array of model objects from the direct
+      # +SENSE+/+SENSEGRP+/+NOTE+/+SUPPLEMENT+ children of +nokonode+.
       #
+      # @param entry_id [String, nil] ID of the owning entry, threaded down to
+      #   each child object
+      # @param nokonode [Nokogiri::XML::Element] node whose children are walked
+      # @return [Array<Sense, SenseGrp, Note, Supplement>] ordered child objects
+      # @raise [RuntimeError] if an unexpected element name is encountered
       def self.sense_hierarchy(entry_id, nokonode)
         nokonode.xpath(ENTRY_XPATHS[:sense_stuff]).map do |n|
           case n.name
@@ -35,10 +112,13 @@ module MiddleEnglishDictionary
 
     # extend MiddleEnglishDictionary::Entry::SenseStuff
     extend Entry::ClassMethods
+
+    # XPath expressions used to locate the root entry node.
     ROOT_XPATHS = {
       entry: "/MED/ENTRYFREE"
     }.freeze
 
+    # XPath expressions used to extract sub-elements of an +ENTRYFREE+ node.
     ENTRY_XPATHS = {
       hdorth: "FORM/HDORTH",
       other_orth: "FORM/ORTH",
@@ -77,6 +157,16 @@ module MiddleEnglishDictionary
 
     attr_accessor :sensestuff
 
+    # Build a new {Entry} from a Nokogiri document node rooted at +<MED>+.
+    #
+    # All element names in the subtree are uppercased before parsing to
+    # normalise case-inconsistent source XML.
+    #
+    # @param root_nokonode [Nokogiri::XML::Document, Nokogiri::XML::Element]
+    #   document or element node wrapping the +<MED><ENTRYFREE>+ structure
+    # @param source [String, nil] source label (typically a filename) stored on
+    #   the resulting entry
+    # @return [Entry] fully populated entry
     def self.new_from_nokonode(root_nokonode, source: nil)
       MiddleEnglishDictionary::XMLUtilities.case_raise_all_tags!(root_nokonode)
 
@@ -116,53 +206,76 @@ module MiddleEnglishDictionary
       entry
     end
 
-    # for easier debugging
-    # @return [String] Nicely formatted XML of the whole entry
+    # Return a pretty-printed, indented XML string for this entry.
+    #
+    # @return [String] nicely formatted XML of the whole entry
     def pretty_xml
       MiddleEnglishDictionary::XMLUtilities.pretty_xml(xml)
     end
 
     # Getting headwords and forms
 
-    # @return [Array<String>] The "original" (in the paper dictionary) spelling(s)
+    # The "original" (diplomatic) spelling(s) of the headword(s) as they
+    # appear in the paper dictionary.
+    #
+    # @return [Array<String>] unique original headword spellings
     def original_headwords
       headwords.flat_map(&:origs).uniq
     end
 
-    # @return [Array<String>] Headwords with a regularized spelling and no extra punctuation
+    # Regularized spelling(s) of the headword(s), with no extra punctuation.
+    #
+    # @return [Array<String>] regularized headword spellings
     def regularized_headwords
       headwords.flat_map(&:regs)
     end
 
-    # @return [Array<String>] All given spellings of the headword(s)
+    # All given spellings (original and regularized) of the headword(s).
+    #
+    # @return [Array<String>] unique combined headword spellings
     def all_headword_forms
       headwords.flat_map(&:all_forms).uniq
     end
 
-    # @return [Array<String>] Original presentation of the non-headword form(s)
+    # Original presentation of the non-headword orthographic variant form(s).
+    #
+    # @return [Array<String>] unique original orth spellings
     def original_orths
       orths.flat_map(&:origs).uniq
     end
 
-    # @return [Array<String>] Regularized presentation of the non-headword form(s)
+    # Regularized presentation of the non-headword orthographic variant form(s).
+    #
+    # @return [Array<String>] regularized orth spellings
     def regularized_orths
       orths.flat_map(&:regs)
     end
 
-    # @return [Array<String>] All given spellings (original and regular) of the non-headwords
+    # All given spellings (original and regularized) of the non-headword
+    # orthographic forms.
+    #
+    # @return [Array<String>] unique combined orth spellings
     def all_orth_forms
       orths.flat_map(&:all_forms).uniq
     end
 
+    # All original spellings across headwords and orth variants.
+    #
+    # @return [Array<String>] unique combined original forms
     def all_original_forms
       original_headwords.concat(original_orths).uniq
     end
 
+    # All regularized spellings across headwords and orth variants.
+    #
+    # @return [Array<String>] unique combined regularized forms
     def all_regularized_forms
       regularized_headwords.concat(regularized_orths).uniq
     end
 
-    # @return [Array<String>] All given spellings (original and regular) of the entry
+    # All given spellings (original and regularized) for this entry.
+    #
+    # @return [Array<String>] unique combined forms from headwords and orths
     def all_forms
       all_original_forms.concat(all_regularized_forms).uniq
     end
@@ -177,54 +290,70 @@ module MiddleEnglishDictionary
       entry_nokonode.xpath(ENTRY_XPATHS[:other_orth]).map { |w| Entry::Orth.new_from_nokonode(w, entry_id: id) }
     end
 
-    # Citations from the sense(s) and the supplement(s)
-    # @return [Array<Citation>] All the citations in the entry, from senses AND supplements
+    # All citations in the entry, drawn from both senses and supplements.
+    #
+    # @return [Array<Citation>] flat list of all citations
     def all_citations
       [senses, supplements].flatten.flat_map(&:egs).flat_map(&:citations)
     end
 
-    # @return [Array<Bib>] All the bibs from all the citations
+    # All citation-level bibliographic references in the entry.
+    #
+    # @return [Array<Bib>] flat list of all {Bib} objects from all citations
     def all_bibs
       all_citations.map(&:bib)
     end
 
-    # @return [Array<Quote>] All the quotes from all the citations
+    # All quoted passages in the entry.
+    #
+    # @return [Array<Quote>] flat list of all {Quote} objects from all citations
     def all_quotes
       all_citations.map(&:quote)
     end
 
-    # Return the Stencil object. A stencil is the citation proper: title,
-    # date, manuscript, etc.
-    # @return [Array<Stencil>] all the stencils from all the bibs
+    # All bibliographic stencils in the entry. A stencil is the structured
+    # citation proper: title, date, manuscript reference, etc.
+    #
+    # @return [Array<Stencil>] flat list of all {Stencil} objects from all bibs
     def all_stencils
       all_bibs.map(&:stencil)
     end
 
-    # Provide a JSON representation of this object and all its sub-objects
-    # @return [String] json for this object
+    # Serialize this entry and all its sub-objects to JSON.
+    #
+    # @return [String] JSON representation produced by {EntryRepresenter}
     def to_json
       EntryRepresenter.new(self).to_json
     end
 
-    # Re-hydrate
-    # @param [String] j Valid json as produced by #to_json
-    # @return [Entry] A re-hydrated entry
+    # Deserialize an {Entry} from JSON produced by {#to_json}.
+    #
+    # @param j [String] JSON string
+    # @return [Entry] re-hydrated entry
     def self.from_json(j)
       EntryRepresenter.new(new).from_json(j)
     end
 
-    # @param [String] f filename with Entry json in it
-    # @return [Entry] A re-hydrated Entry
+    # Read a JSON file from disk and deserialize an {Entry}.
+    #
+    # @param f [String] path to a file containing entry JSON
+    # @return [Entry] re-hydrated entry
     def self.from_json_file(f)
       from_json(File.open(f, "r:utf-8").read)
     end
   end
 
-  # Utility class to provide facilities to round trip between Entry
-  # objects and json representations of those objects
+  # Representable decorator for {Entry}. Handles JSON round-tripping of the
+  # complete entry object graph.
+  #
+  # The mixed-type {Entry#sensestuff} collection is handled by dynamically
+  # selecting the appropriate decorator and re-hydration class based on the
+  # stored +objclass+ property in each JSON fragment.
+  # @api private
   class EntryRepresenter < Representable::Decorator
     include Representable::JSON
 
+    # Lambda that maps a Ruby class to its +*Representer+ decorator class.
     DECORATOR_FOR_CLASS = ->(klass) do
       Kernel.const_get(klass.to_s + "Representer")
     end
